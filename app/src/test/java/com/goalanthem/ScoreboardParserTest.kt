@@ -107,6 +107,27 @@ class ScoreboardParserTest {
     }
 
     @Test
+    fun scoreCanBeRecoveredWhenBjkLabelIsPresentButNotAligned() {
+        val reading = parse(
+            t("BJK", 20, y = 20),
+            t("1", 150, y = 115),
+            t("0", 220, y = 115)
+        )
+        assertEquals(MatchScore(1, 0), reading.score)
+        assertNull(reading.ourSide)
+    }
+
+    @Test
+    fun partialBesikNameCanIdentifyTheTeamToken() {
+        val reading = parse(
+            t("BESIK", 20),
+            t("0", 160),
+            t("0", 240)
+        )
+        assertEquals(TeamSide.LEFT, reading.ourSide)
+    }
+
+    @Test
     fun unrelatedNumbersOnPitchAreIgnoredByFallback() {
         val r = parse(t("8", 80, y = 300), t("3", 150, y = 300))
         assertNull(r.ourSide)

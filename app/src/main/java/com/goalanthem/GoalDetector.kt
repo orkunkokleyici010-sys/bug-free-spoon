@@ -40,16 +40,20 @@ class GoalDetector {
         }
 
         val previous = previousScore
-        previousScore = score
+        if (previous == null) {
+            previousScore = score
+            return GoalResult.UNKNOWN
+        }
 
-        if (previous == null) return GoalResult.UNKNOWN
-
-        // A score decrease usually means a new match/reset or a bad OCR read.
+        // A decrease is treated as a bad OCR frame. Keep the last trusted
+        // baseline so a later correct read cannot look like a new goal.
         if (score.leftGoals < previous.leftGoals ||
             score.rightGoals < previous.rightGoals
         ) {
             return GoalResult.UNKNOWN
         }
+
+        previousScore = score
 
         val leftChanged = score.leftGoals > previous.leftGoals
         val rightChanged = score.rightGoals > previous.rightGoals

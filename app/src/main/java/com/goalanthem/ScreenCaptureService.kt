@@ -40,12 +40,10 @@ class ScreenCaptureService : Service() {
     private var lastVisualAnalysisAt = 0L
     private var lastOcrAt = 0L
     private var activeSide: TeamSide? = null
-    private var candidateSide: TeamSide? = null
-    private var candidateSideCount = 0
+    private val sideConsensus = TeamSideConsensus()
     private var confirmedScore: MatchScore? = null
     private var candidateScore: MatchScore? = null
     private var candidateScoreCount = 0
-    private var candidateSideAt = 0L
     private var candidateScoreAt = 0L
     private var lastGoalCueAt = 0L
     private var lastStatus = "Ekran izni bekleniyor"
@@ -274,51 +272,36 @@ class ScreenCaptureService : Service() {
                 "Gol sonrası oyun menüsü görüldü • skor ve BJK tarafı doğrulanıyor"
         }
 
-        // Learn the BJK side from two matching reads. A later missed team label
-        // does not erase the side already confirmed.
-        if (side != null) {
-            if (side == activeSide) {
-                candidateSide = null
-                candidateSideCount = 0
-            } else {
-                if (side == candidateSide && now - candidateSideAt <= SIDE_CONFIRMATION_WINDOW_MS) {
-                    candidateSideCount++
-                } else {
-                    candidateSide = side
-                    candidateSideCount = 1
-                }
-                candidateSideAt = now
-
-                if (candidateSideCount >= REQUIRED_CONFIRMATIONS) {
-                    val wasUnset = activeSide == null
-                    activeSide = side
-                    detector.setOurTeam(side)
-                    confirmedScore = null
-                    candidateScore = null
-                    candidateScoreCount = 0
-                    candidateScoreAt = 0L
-                    candidateSide = null
-                    candidateSideCount = 0
-                    updateStatus(
-                        if (wasUnset) {
-                            "BJK " + (if (side == TeamSide.LEFT) "sol" else "sağ") +
-                                " tarafta tanındı; tam ekran skor takibi aktif"
-                        } else {
-                            "BJK tarafı güncellendi; skor yeniden doğrulanıyor"
-                        }
-                    )
-                }
-            }
+        // Build a small OCR majority before locking the BJK scoreboard side.
+        // Once locked, a single contradictory OCR frame cannot flip the team.
+        val votedSide = sideConsensus.observe(side, now)
+        if (activeSide == null && votedSide != null) {
+            activeSide = votedSide
+            detector.setOurTeam(votedSide)
+            confirmedScore = null
+            candidateScore = null
+            candidateScoreCount = 0
+            candidateScoreAt = 0L
+            updateStatus(
+                "BJK " + (if (votedSide == TeamSide.LEFT) "sol" else "sağ") +
+                    " tarafta çoğunlukla doğrulandı; skor takibi aktif"
+            )
+        } else if (activeSide != null && side != null && side != activeSide) {
+            DebugInfo.recordDiagnostic(
+                "Takım etiketi çelişkisi: OCR=$side, kilitli BJK=$activeSide; kilit korunuyor"
+            )
         }
+
+        DebugInfo.recordOcrReading(
+            reading, activeSide, confirmedScore, sideConsensus.summary(now)
+        )
 
         if (activeSide == null) {
-            updateStatus("Tam ekran izleniyor — BJK takım etiketi aranıyor")
+            updateStatus(
+                "BJK tarafı henüz net değil — " + sideConsensus.summary(now)
+            )
             return
         }
-
-        // A possible side switch is ignored until two reads agree. A null label
-        // is not a switch: keep using the previously confirmed BJK side.
-        if (side != null && side != activeSide) return
 
         if (score == null) {
             if (candidateScore != null && now - candidateScoreAt > SCORE_CONFIRMATION_WINDOW_MS) {
@@ -344,6 +327,20 @@ class ScreenCaptureService : Service() {
             return
         }
 
+        if (score.leftGoals < previousConfirmed.leftGoals ||
+            score.rightGoals < previousConfirmed.rightGoals
+        ) {
+            candidateScore = null
+            candidateScoreCount = 0
+            candidateScoreAt = 0L
+            DebugInfo.recordDiagnostic(
+                "Şüpheli skor gerilemesi reddedildi: " +
+                    previousConfirmed.leftGoals + "-" + previousConfirmed.rightGoals +
+                    " → " + score.leftGoals + "-" + score.rightGoals
+            )
+            return
+        }
+
         if (score == previousConfirmed) {
             candidateScore = null
             candidateScoreCount = 0
@@ -355,21 +352,35 @@ class ScreenCaptureService : Service() {
         // "Gol Sevinci" menu is a strong post-goal cue, so the first changed
         // score can be used immediately. The BJK scoreboard side still decides
         // whether the anthem plays; the menu alone never starts music.
-        val recentGoalMenuCue = lastGoalCueAt != 0L &&
-            now - lastGoalCueAt in 0L..GOAL_CUE_SCORE_WINDOW_MS
+        val cueAge = if (lastGoalCueAt == 0L) Long.MAX_VALUE else now - lastGoalCueAt
+        val recentGoalMenuCue = cueAge in 0L..GOAL_CUE_SCORE_WINDOW_MS
+        val deltaLeft = score.leftGoals - previousConfirmed.leftGoals
+        val deltaRight = score.rightGoals - previousConfirmed.rightGoals
+        val singleGoalIncrease =
+            (deltaLeft == 1 && deltaRight == 0) ||
+            (deltaRight == 1 && deltaLeft == 0)
+        val fastConfirmAllowed = recentGoalMenuCue && singleGoalIncrease
+
+        if (lastGoalCueAt != 0L && !recentGoalMenuCue) lastGoalCueAt = 0L
 
         if (score != candidateScore || now - candidateScoreAt > SCORE_CONFIRMATION_WINDOW_MS) {
             candidateScore = score
             candidateScoreCount = 1
             candidateScoreAt = now
-            if (!recentGoalMenuCue) return
+            if (!fastConfirmAllowed) return
         } else {
             candidateScoreCount++
             candidateScoreAt = now
-            if (candidateScoreCount < REQUIRED_CONFIRMATIONS && !recentGoalMenuCue) return
+            if (candidateScoreCount < REQUIRED_CONFIRMATIONS && !fastConfirmAllowed) return
         }
 
         confirmedScore = score
+        lastGoalCueAt = 0L
+        DebugInfo.recordDiagnostic(
+            "Skor doğrulandı: " + score.leftGoals + "-" + score.rightGoals +
+                " • BJK tarafı=" + activeSide +
+                " • " + if (fastConfirmAllowed) "Gol menüsü hızlandırdı" else "çift OCR"
+        )
         candidateScore = null
         candidateScoreCount = 0
         candidateScoreAt = 0L
@@ -481,8 +492,7 @@ class ScreenCaptureService : Service() {
         private const val OCR_INTERVAL_MS = 400L
         private const val SAMPLE_WIDTH = 480
         private const val REQUIRED_CONFIRMATIONS = 2
-        private const val SIDE_CONFIRMATION_WINDOW_MS = 1500L
         private const val SCORE_CONFIRMATION_WINDOW_MS = 1800L
-        private const val GOAL_CUE_SCORE_WINDOW_MS = 18_000L
+        private const val GOAL_CUE_SCORE_WINDOW_MS = 12_000L
     }
 }

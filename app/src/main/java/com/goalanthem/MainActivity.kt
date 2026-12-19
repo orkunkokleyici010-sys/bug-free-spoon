@@ -4,6 +4,8 @@ import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
@@ -123,7 +125,8 @@ class MainActivity : Activity() {
                 "${(System.currentTimeMillis() - DebugInfo.lastUpdateMillis) / 1000} sn önce"
             debugText.text = "Son OCR: $age\n" + DebugInfo.lastParsed + "\n" +
                 DebugInfo.lastFrameInsight + "\n" + DebugInfo.lastGoalInfo +
-                "\nHam OCR: " + DebugInfo.lastRawText
+                "\nHam OCR: " + DebugInfo.lastRawText +
+                "\n\nSon karar kayıtları:\n" + DebugInfo.lastOcrHistory
             ui.postDelayed(this, 1000)
         }
     }
@@ -152,8 +155,16 @@ class MainActivity : Activity() {
         }
         root.addView(debugText, matchWidthWrapHeight())
 
+        root.addView(makeButton("OCR HATA KAYDINI KOPYALA") {
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(
+                ClipData.newPlainText("Goal Anthem hata kaydı", DebugInfo.diagnosticReport())
+            )
+            statusView.text = "OCR hata kaydı panoya kopyalandı."
+        }, matchWidthWrapHeight())
+
         val explanation = TextView(this).apply {
-            text = "Tam ekran canlı örnekleme yaklaşık 10 FPS; skor OCR daha yavaş ve bağımsız çalışır. Görsel kale adayları kaydedilir; takım kesinleşmeden marş çalınmaz."
+            text = "Takım tarafı 5 OCR okumasından en az 3 oyla kilitlenir ve maç boyunca değişmez. Şüpheli skor gerilemeleri reddedilir. Hata kaydını kopyalayıp test sonrası paylaşabilirsin."
             textSize = 12f
             setTextColor(Color.rgb(165, 179, 199))
             setPadding(0, dp(8), 0, 0)

@@ -29,8 +29,8 @@ data class OcrToken(
  * the service uses its previously confirmed BJK side and does not guess.
  */
 object ScoreboardParser {
-    var teamCodes: List<String> = listOf("BJK")
-    var teamNameParts: List<String> = listOf("BESIKT")
+    var teamCodes: List<String> = listOf("BJK", "BESIKTAS", "BESIK")
+    var teamNameParts: List<String> = listOf("BESIKTAS", "BESIK")
 
     private data class NumberToken(val token: OcrToken, val value: Int)
     private data class NumberPair(val left: NumberToken, val right: NumberToken, val rank: Float)
@@ -52,18 +52,24 @@ object ScoreboardParser {
             NumberToken(token, value)
         }
 
-        val team = expanded.filter { isTeamToken(it.text) }.minByOrNull { it.cy }
-        val pair = if (team != null) {
-            findTeamScorePair(team, numbers, cropWidth, cropHeight)
-        } else {
-            findFallbackScorePair(numbers, cropWidth, cropHeight)
+        val teamCandidates = expanded.filter { isTeamToken(it.text) }
+        val pairedTeam = teamCandidates.mapNotNull { candidate ->
+            findTeamScorePair(candidate, numbers, cropWidth, cropHeight)
+                ?.let { candidate to it }
+        }.minByOrNull { (candidate, pair) ->
+            pair.rank + candidate.cy * 0.01f
         }
+        val team = pairedTeam?.first
+        // Recover a score from the upper HUD if the BJK label's OCR box is
+        // temporarily unreliable. Never infer the side from that fallback.
+        val pair = pairedTeam?.second ?: findFallbackScorePair(numbers, cropWidth, cropHeight)
 
         val score = pair?.let { MatchScore(it.left.value, it.right.value) }
-        val side = if (team != null && pair != null) {
+        val pairedScore = pairedTeam?.second
+        val side = if (team != null && pairedScore != null) {
             when {
-                team.cx < pair.left.token.cx && team.cx < pair.right.token.cx -> TeamSide.LEFT
-                team.cx > pair.left.token.cx && team.cx > pair.right.token.cx -> TeamSide.RIGHT
+                team.cx < pairedScore.left.token.cx && team.cx < pairedScore.right.token.cx -> TeamSide.LEFT
+                team.cx > pairedScore.left.token.cx && team.cx > pairedScore.right.token.cx -> TeamSide.RIGHT
                 else -> null
             }
         } else {

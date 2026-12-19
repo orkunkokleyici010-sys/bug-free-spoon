@@ -121,8 +121,9 @@ class MainActivity : Activity() {
             }
             val age = if (DebugInfo.lastUpdateMillis == 0L) "-" else
                 "${(System.currentTimeMillis() - DebugInfo.lastUpdateMillis) / 1000} sn önce"
-            debugText.text = "Son okuma: $age\n" + DebugInfo.lastParsed + "\n" +
-                DebugInfo.lastFrameInsight + "\nHam OCR (tam ekran): " + DebugInfo.lastRawText
+            debugText.text = "Son OCR: $age\n" + DebugInfo.lastParsed + "\n" +
+                DebugInfo.lastFrameInsight + "\n" + DebugInfo.lastGoalInfo +
+                "\nHam OCR: " + DebugInfo.lastRawText
             ui.postDelayed(this, 1000)
         }
     }
@@ -152,7 +153,7 @@ class MainActivity : Activity() {
         root.addView(debugText, matchWidthWrapHeight())
 
         val explanation = TextView(this).apply {
-            text = "Görüntünün tamamı düşük maliyetli görsel analizden geçer; skor tabelası da tam ekran OCR ile okunur."
+            text = "Tam ekran canlı örnekleme yaklaşık 10 FPS; skor OCR daha yavaş ve bağımsız çalışır. Görsel kale adayları kaydedilir; takım kesinleşmeden marş çalınmaz."
             textSize = 12f
             setTextColor(Color.rgb(165, 179, 199))
             setPadding(0, dp(8), 0, 0)

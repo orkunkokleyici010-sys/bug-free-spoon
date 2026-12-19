@@ -37,6 +37,17 @@ class GoalDetectorTest {
     }
 
     @Test
+    fun multipleGoalsInTheSameMatchCanTriggerRepeatedly() {
+        val detector = GoalDetector()
+        detector.setOurTeam(TeamSide.LEFT)
+        assertEquals(GoalResult.UNKNOWN, detector.update(MatchScore(0, 0)))
+        assertEquals(GoalResult.OUR_GOAL, detector.update(MatchScore(1, 0)))
+        assertEquals(GoalResult.OUR_GOAL, detector.update(MatchScore(2, 0)))
+        assertEquals(GoalResult.OPPONENT_GOAL, detector.update(MatchScore(2, 1)))
+        assertEquals(GoalResult.OUR_GOAL, detector.update(MatchScore(3, 1)))
+    }
+
+    @Test
     fun simultaneousScoreChangesAreUnknown() {
         val detector = GoalDetector()
         detector.setOurTeam(TeamSide.LEFT)

@@ -32,11 +32,13 @@ class ScreenCaptureService : Service() {
     private var captureThread: HandlerThread? = null
     private var captureHandler: Handler? = null
     private var scoreboardOcr: ScoreboardOcr? = null
+    private val frameAnalyzer = GameFrameAnalyzer()
     private lateinit var musicPlayer: GoalMusicPlayer
 
     private val detector = GoalDetector()
-    private val processingFrame = AtomicBoolean(false)
-    private var lastAnalysisAt = 0L
+    private val ocrProcessing = AtomicBoolean(false)
+    private var lastVisualAnalysisAt = 0L
+    private var lastOcrAt = 0L
     private var activeSide: TeamSide? = null
     private var candidateSide: TeamSide? = null
     private var candidateSideCount = 0
@@ -137,50 +139,61 @@ class ScreenCaptureService : Service() {
 
         imageReader?.setOnImageAvailableListener({ reader ->
             val now = SystemClock.elapsedRealtime()
-            if (Settings.appInForeground ||
-                now - lastAnalysisAt < ANALYSIS_INTERVAL_MS ||
-                !processingFrame.compareAndSet(false, true)
-            ) {
-                reader.acquireLatestImage()?.close()
-                return@setOnImageAvailableListener
-            }
-            lastAnalysisAt = now
+            val image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
+            try {
+                if (Settings.appInForeground) return@setOnImageAvailableListener
 
-            val image = reader.acquireLatestImage()
-            if (image == null) {
-                processingFrame.set(false)
-                return@setOnImageAvailableListener
-            }
+                // Fast path: small full-screen sample at 10 FPS, never waits for OCR.
+                if (now - lastVisualAnalysisAt >= VISUAL_INTERVAL_MS) {
+                    lastVisualAnalysisAt = now
+                    try {
+                        val sample = imageToSampleBitmap(image)
+                        val insight = frameAnalyzer.analyze(sample, now)
+                        sample.recycle()
+                        DebugInfo.updateFrameInsight(insight)
+                    } catch (error: Exception) {
+                        updateStatus("Canlı görüntü analizi hatası: " +
+                            (error.message ?: "bilinmeyen hata"))
+                    }
+                }
 
-            val bitmap = try {
-                imageToBitmap(image)
-            } catch (_: Exception) {
-                null
+                // Slow path: OCR is independent and used only for team/score verification.
+                if (now - lastOcrAt >= OCR_INTERVAL_MS &&
+                    ocrProcessing.compareAndSet(false, true)
+                ) {
+                    lastOcrAt = now
+                    val bitmap = try {
+                        imageToBitmap(image)
+                    } catch (error: Exception) {
+                        ocrProcessing.set(false)
+                        updateStatus("Skor görüntüsü alınamadı: " +
+                            (error.message ?: "bilinmeyen hata"))
+                        null
+                    }
+
+                    if (bitmap != null) {
+                        try {
+                            scoreboardOcr?.analyze(bitmap) { reading ->
+                                try {
+                                    handleReading(reading)
+                                } finally {
+                                    if (!bitmap.isRecycled) bitmap.recycle()
+                                    ocrProcessing.set(false)
+                                }
+                            } ?: run {
+                                bitmap.recycle()
+                                ocrProcessing.set(false)
+                            }
+                        } catch (error: Exception) {
+                            if (!bitmap.isRecycled) bitmap.recycle()
+                            ocrProcessing.set(false)
+                            updateStatus("Skor OCR hatası: " +
+                                (error.message ?: "bilinmeyen hata"))
+                        }
+                    }
+                }
             } finally {
                 image.close()
-            }
-
-            if (bitmap == null) {
-                processingFrame.set(false)
-                return@setOnImageAvailableListener
-            }
-
-            try {
-                scoreboardOcr?.analyze(bitmap) { reading ->
-                    try {
-                        handleReading(reading)
-                    } finally {
-                        if (!bitmap.isRecycled) bitmap.recycle()
-                        processingFrame.set(false)
-                    }
-                } ?: run {
-                    bitmap.recycle()
-                    processingFrame.set(false)
-                }
-            } catch (error: Exception) {
-                if (!bitmap.isRecycled) bitmap.recycle()
-                processingFrame.set(false)
-                updateStatus("Tam ekran analizi hatası: " + (error.message ?: "bilinmeyen hata"))
             }
         }, captureHandler)
 
@@ -219,6 +232,34 @@ class ScreenCaptureService : Service() {
         val exact = Bitmap.createBitmap(padded, 0, 0, image.width, image.height)
         padded.recycle()
         return exact
+    }
+
+    /** Samples RGBA pixels directly from Image without allocating a full-size bitmap. */
+    private fun imageToSampleBitmap(image: Image): Bitmap {
+        val plane = image.planes[0]
+        val buffer = plane.buffer.duplicate()
+        val base = buffer.position()
+        val outWidth = minOf(SAMPLE_WIDTH, image.width)
+        val outHeight = (image.height * (outWidth.toFloat() / image.width))
+            .toInt().coerceAtLeast(1)
+        val pixels = IntArray(outWidth * outHeight)
+        val pixelStride = plane.pixelStride
+        val rowStride = plane.rowStride
+
+        for (y in 0 until outHeight) {
+            val sourceY = (y.toLong() * image.height / outHeight).toInt()
+            val rowStart = base + sourceY * rowStride
+            for (x in 0 until outWidth) {
+                val sourceX = (x.toLong() * image.width / outWidth).toInt()
+                val offset = rowStart + sourceX * pixelStride
+                val red = buffer.get(offset).toInt() and 0xFF
+                val green = buffer.get(offset + 1).toInt() and 0xFF
+                val blue = buffer.get(offset + 2).toInt() and 0xFF
+                val alpha = buffer.get(offset + 3).toInt() and 0xFF
+                pixels[y * outWidth + x] = android.graphics.Color.argb(alpha, red, green, blue)
+            }
+        }
+        return Bitmap.createBitmap(pixels, outWidth, outHeight, Bitmap.Config.ARGB_8888)
     }
 
     private fun handleReading(reading: ScoreboardReading) {
@@ -324,6 +365,7 @@ class ScreenCaptureService : Service() {
         when (detector.update(score)) {
             GoalResult.OUR_GOAL -> {
                 val played = musicPlayer.play()
+                DebugInfo.recordGoal(GoalResult.OUR_GOAL, played)
                 updateStatus(
                     if (played) "BJK GOLÜ! Gol marşı çalıyor 🦅"
                     else "BJK golü algılandı; gol_marsi.mp3 dosyası eklenmemiş"
@@ -331,10 +373,17 @@ class ScreenCaptureService : Service() {
             }
             GoalResult.OPPONENT_GOAL -> {
                 musicPlayer.stop()
+                DebugInfo.recordGoal(GoalResult.OPPONENT_GOAL)
                 updateStatus("Rakip golü — marş çalınmadı")
             }
-            GoalResult.NO_GOAL -> updateStatus("Skor sabit — tam ekran izleme sürüyor")
-            GoalResult.UNKNOWN -> updateStatus("Skor değişti fakat gol tarafı doğrulanamadı")
+            GoalResult.NO_GOAL -> {
+                DebugInfo.recordGoal(GoalResult.NO_GOAL)
+                updateStatus("Skor sabit — tam ekran izleme sürüyor")
+            }
+            GoalResult.UNKNOWN -> {
+                DebugInfo.recordGoal(GoalResult.UNKNOWN)
+                updateStatus("Skor değişti fakat gol tarafı doğrulanamadı")
+            }
         }
     }
 
@@ -386,6 +435,7 @@ class ScreenCaptureService : Service() {
         imageReader = null
         scoreboardOcr?.close()
         scoreboardOcr = null
+        frameAnalyzer.reset()
         captureThread?.quitSafely()
         captureThread = null
         captureHandler = null
@@ -412,7 +462,9 @@ class ScreenCaptureService : Service() {
 
         private const val CHANNEL_ID = "goal_anthem_capture"
         private const val NOTIFICATION_ID = 4103
-        private const val ANALYSIS_INTERVAL_MS = 350L
+        private const val VISUAL_INTERVAL_MS = 100L
+        private const val OCR_INTERVAL_MS = 650L
+        private const val SAMPLE_WIDTH = 480
         private const val REQUIRED_CONFIRMATIONS = 2
         private const val SIDE_CONFIRMATION_WINDOW_MS = 1500L
         private const val SCORE_CONFIRMATION_WINDOW_MS = 1500L

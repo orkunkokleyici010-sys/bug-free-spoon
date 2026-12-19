@@ -93,17 +93,16 @@ class GameFrameAnalyzer {
             (sqrt(dx * dx + dy * dy) * 1000f / elapsed).toInt()
         } else 0
 
+        // Goal-side diagnostics are not tied to left/right attack direction.
+        // Consider whichever screen boundary is nearest on this camera frame.
         val nearGoal = candidate?.let {
-            (it.x <= width * GOAL_EDGE_FRACTION ||
-                it.x >= width * (1f - GOAL_EDGE_FRACTION)) &&
-                it.y >= height * GOAL_TOP_FRACTION &&
-                it.y <= height * GOAL_BOTTOM_FRACTION
+            nearestEdgeDistance(it, width, height) <=
+                minOf(width, height) * EDGE_PROXIMITY_FRACTION
         } ?: false
 
         val movingOutward = if (candidate != null && previous != null) {
-            (candidate.x <= width * GOAL_EDGE_FRACTION && candidate.x < previous.x - 1.5f) ||
-                (candidate.x >= width * (1f - GOAL_EDGE_FRACTION) &&
-                    candidate.x > previous.x + 1.5f)
+            nearestEdgeDistance(candidate, width, height) <
+                nearestEdgeDistance(previous, width, height) - 1.5f
         } else false
 
         if (nearGoal && movingOutward && speed >= MIN_SHOT_SPEED) {
@@ -138,6 +137,10 @@ class GameFrameAnalyzer {
             possibleGoalMoment,
             fps
         )
+    }
+
+    private fun nearestEdgeDistance(blob: Blob, width: Int, height: Int): Float {
+        return minOf(blob.x, width - 1f - blob.x, blob.y, height - 1f - blob.y)
     }
 
     private fun findBallCandidate(pixels: IntArray, width: Int, height: Int): Blob? {
@@ -251,9 +254,7 @@ class GameFrameAnalyzer {
         private const val MAX_BALL_DIMENSION = 6
         private const val MIN_BALL_ASPECT = 0.45f
         private const val MAX_BALL_ASPECT = 2.2f
-        private const val GOAL_EDGE_FRACTION = 0.055f
-        private const val GOAL_TOP_FRACTION = 0.20f
-        private const val GOAL_BOTTOM_FRACTION = 0.82f
+        private const val EDGE_PROXIMITY_FRACTION = 0.09f
         private const val MIN_SHOT_SPEED = 70
         private const val EDGE_EVENT_WINDOW_MS = 450L
         private const val GOAL_CANDIDATE_COOLDOWN_MS = 3500L

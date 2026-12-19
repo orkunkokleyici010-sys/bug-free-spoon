@@ -13,6 +13,24 @@ class ScoreboardParserTest {
         ScoreboardParser.parse(tokens.toList(), 800, 450, "")
 
     @Test
+    fun goalCelebrationMenuIsDetectedWithoutGuessingTheScorer() {
+        val reading = ScoreboardParser.parse(
+            emptyList(), 800, 450, "Atla  Gol Sevinci"
+        )
+        assertTrue(reading.goalCelebrationMenuDetected)
+        assertNull(reading.ourSide)
+        assertNull(reading.score)
+    }
+
+    @Test
+    fun unrelatedMenuTextIsNotAGoalCue() {
+        val reading = ScoreboardParser.parse(
+            emptyList(), 800, 450, "Devam Et  Tekrar Oynat"
+        )
+        assertTrue(!reading.goalCelebrationMenuDetected)
+    }
+
+    @Test
     fun bjkOnLeft() {
         val r = parse(t("BJK", 20), t("1", 160), t("0", 240), t("GAL", 320))
         assertEquals(TeamSide.LEFT, r.ourSide)

@@ -7,7 +7,8 @@ import kotlin.math.abs
 data class ScoreboardReading(
     val ourSide: TeamSide?,
     val score: MatchScore?,
-    val rawText: String
+    val rawText: String,
+    val goalCelebrationMenuDetected: Boolean = false
 )
 
 data class OcrToken(
@@ -35,7 +36,12 @@ object ScoreboardParser {
     private data class NumberPair(val left: NumberToken, val right: NumberToken, val rank: Float)
 
     fun parse(tokens: List<OcrToken>, cropWidth: Int, cropHeight: Int, rawText: String): ScoreboardReading {
-        if (cropWidth <= 0 || cropHeight <= 0) return ScoreboardReading(null, null, rawText)
+        if (cropWidth <= 0 || cropHeight <= 0) {
+            return ScoreboardReading(
+                null, null, rawText,
+                GoalMomentCueDetector.isGoalCelebrationMenu(rawText)
+            )
+        }
 
         val expanded = tokens.flatMap { splitDashedScore(it) }
         val numbers = expanded.mapNotNull { token ->
@@ -63,7 +69,10 @@ object ScoreboardParser {
         } else {
             null
         }
-        return ScoreboardReading(side, score, rawText)
+        return ScoreboardReading(
+            side, score, rawText,
+            GoalMomentCueDetector.isGoalCelebrationMenu(rawText)
+        )
     }
 
     private fun findTeamScorePair(

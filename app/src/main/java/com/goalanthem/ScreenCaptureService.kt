@@ -47,6 +47,7 @@ class ScreenCaptureService : Service() {
     private var candidateScoreCount = 0
     private var candidateSideAt = 0L
     private var candidateScoreAt = 0L
+    private var lastGoalCueAt = 0L
     private var lastStatus = "Ekran izni bekleniyor"
 
     private val projectionCallback = object : MediaProjection.Callback() {
@@ -267,6 +268,12 @@ class ScreenCaptureService : Service() {
         val side = reading.ourSide
         val score = reading.score
 
+        if (reading.goalCelebrationMenuDetected) {
+            lastGoalCueAt = now
+            DebugInfo.lastGoalInfo =
+                "Gol sonrası oyun menüsü görüldü • skor ve BJK tarafı doğrulanıyor"
+        }
+
         // Learn the BJK side from two matching reads. A later missed team label
         // does not erase the side already confirmed.
         if (side != null) {
@@ -344,18 +351,23 @@ class ScreenCaptureService : Service() {
             return
         }
 
-        // Two matching readings inside the time window confirm a score change.
-        // A single missed OCR frame no longer throws away the candidate.
+        // Normally require two matching score readings. A recent in-game
+        // "Gol Sevinci" menu is a strong post-goal cue, so the first changed
+        // score can be used immediately. The BJK scoreboard side still decides
+        // whether the anthem plays; the menu alone never starts music.
+        val recentGoalMenuCue = lastGoalCueAt != 0L &&
+            now - lastGoalCueAt in 0L..GOAL_CUE_SCORE_WINDOW_MS
+
         if (score != candidateScore || now - candidateScoreAt > SCORE_CONFIRMATION_WINDOW_MS) {
             candidateScore = score
             candidateScoreCount = 1
             candidateScoreAt = now
-            return
+            if (!recentGoalMenuCue) return
+        } else {
+            candidateScoreCount++
+            candidateScoreAt = now
+            if (candidateScoreCount < REQUIRED_CONFIRMATIONS && !recentGoalMenuCue) return
         }
-
-        candidateScoreCount++
-        candidateScoreAt = now
-        if (candidateScoreCount < REQUIRED_CONFIRMATIONS) return
 
         confirmedScore = score
         candidateScore = null
@@ -436,6 +448,9 @@ class ScreenCaptureService : Service() {
         scoreboardOcr?.close()
         scoreboardOcr = null
         frameAnalyzer.reset()
+        lastGoalCueAt = 0L
+        lastVisualAnalysisAt = 0L
+        lastOcrAt = 0L
         captureThread?.quitSafely()
         captureThread = null
         captureHandler = null
@@ -463,10 +478,11 @@ class ScreenCaptureService : Service() {
         private const val CHANNEL_ID = "goal_anthem_capture"
         private const val NOTIFICATION_ID = 4103
         private const val VISUAL_INTERVAL_MS = 100L
-        private const val OCR_INTERVAL_MS = 650L
+        private const val OCR_INTERVAL_MS = 400L
         private const val SAMPLE_WIDTH = 480
         private const val REQUIRED_CONFIRMATIONS = 2
         private const val SIDE_CONFIRMATION_WINDOW_MS = 1500L
-        private const val SCORE_CONFIRMATION_WINDOW_MS = 1500L
+        private const val SCORE_CONFIRMATION_WINDOW_MS = 1800L
+        private const val GOAL_CUE_SCORE_WINDOW_MS = 18_000L
     }
 }

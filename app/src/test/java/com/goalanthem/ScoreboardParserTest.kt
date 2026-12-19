@@ -1,0 +1,78 @@
+package com.goalanthem
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ScoreboardParserTest {
+    private fun t(text: String, x: Int, y: Int = 50, w: Int = 60, h: Int = 30) =
+        OcrToken(text, x, y, x + w, y + h)
+
+    private fun parse(vararg tokens: OcrToken) =
+        ScoreboardParser.parse(tokens.toList(), 800, 300, "")
+
+    @Test
+    fun bjkOnLeft() {
+        val r = parse(t("BJK", 20), t("1", 160), t("0", 240), t("GAL", 320))
+        assertEquals(TeamSide.LEFT, r.ourSide)
+        assertEquals(MatchScore(1, 0), r.score)
+    }
+
+    @Test
+    fun bjkOnRight() {
+        val r = parse(t("GAL", 20), t("2", 160), t("1", 240), t("BJK", 320))
+        assertEquals(TeamSide.RIGHT, r.ourSide)
+        assertEquals(MatchScore(2, 1), r.score)
+    }
+
+    @Test
+    fun dashedScoreReadAsOneWord() {
+        val r = parse(t("BJK", 20), t("1-0", 150, w = 120), t("GAL", 320))
+        assertEquals(TeamSide.LEFT, r.ourSide)
+        assertEquals(MatchScore(1, 0), r.score)
+    }
+
+    @Test
+    fun lookalikeDigitsAreFixed() {
+        val r = parse(t("BJK", 20), t("O", 160), t("l", 240), t("GAL", 320))
+        assertEquals(MatchScore(0, 1), r.score)
+    }
+
+    @Test
+    fun slightlyMisreadTeamCodeStillMatches() {
+        val r = parse(t("8JK", 20), t("0", 160), t("0", 240), t("GAL", 320))
+        assertEquals(TeamSide.LEFT, r.ourSide)
+    }
+
+    @Test
+    fun fullClubNameMatches() {
+        val r = parse(t("BEŞİKTAŞ".replace(" ", ""), 20, w = 140), t("0", 200), t("0", 280), t("GALATASARAY", 350, w = 200))
+        assertEquals(TeamSide.LEFT, r.ourSide)
+    }
+
+    @Test
+    fun otherTeamIsNotMatched() {
+        val r = parse(t("BAR", 20), t("0", 160), t("0", 240), t("RMA", 320))
+        assertNull(r.ourSide)
+    }
+
+    @Test
+    fun matchClockIsNotTakenAsScore() {
+        val r = parse(t("BJK", 20), t("1", 160), t("0", 240), t("GAL", 320), t("12:34", 420))
+        assertEquals(MatchScore(1, 0), r.score)
+    }
+
+    @Test
+    fun distantTextOnAnotherRowIsIgnored() {
+        val r = parse(t("BJK", 20), t("1", 160), t("0", 240), t("7", 100, y = 220))
+        assertEquals(MatchScore(1, 0), r.score)
+    }
+
+    @Test
+    fun missingScoreGivesNullScore() {
+        val r = parse(t("BJK", 20))
+        assertNull(r.score)
+        assertTrue(r.ourSide == null)
+    }
+}

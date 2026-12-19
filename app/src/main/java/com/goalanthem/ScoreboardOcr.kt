@@ -1,71 +1,87 @@
 package com.goalanthem
 
-import android.content.Context
 import android.graphics.Bitmap
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 
 /**
- * OCR for the eFootball scoreboard (upper-left HUD). The crop size is adjustable
- * from the app (Settings) because HUD layouts differ between devices and modes.
+ * Reads the complete landscape game frame. OCR runs on a capped-size copy
+ * to bound processing cost; the parser focuses on the upper HUD scoreboard.
  */
-class ScoreboardOcr(private val context: Context) {
-    private val recognizer = TextRecognition.getClient(
-        TextRecognizerOptions.DEFAULT_OPTIONS
-    )
+class ScoreboardOcr {
+    private val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+    private val frameAnalyzer = GameFrameAnalyzer()
 
     fun analyze(screenBitmap: Bitmap, callback: (ScoreboardReading) -> Unit) {
         if (screenBitmap.width <= screenBitmap.height) {
-            DebugInfo.update(null, "Yatay ekran algılanmadı", "-")
-            callback(ScoreboardReading(null, null, "Landscape scoreboard not detected"))
+            DebugInfo.update(null, "Yatay ekran algılanmadı", "-", "Tam ekran analizi beklemede")
+            callback(ScoreboardReading(null, null, "Landscape screen not detected"))
             return
         }
 
-        val cropWidth = (screenBitmap.width * Settings.cropWidthPct(context) / 100f)
-            .toInt().coerceIn(1, screenBitmap.width)
-        val cropHeight = (screenBitmap.height * Settings.cropHeightPct(context) / 100f)
-            .toInt().coerceIn(1, screenBitmap.height)
-        val raw = Bitmap.createBitmap(screenBitmap, 0, 0, cropWidth, cropHeight)
-
-        // Small HUD text reads far better when upscaled.
-        val scale = if (cropWidth < 1400) 2 else 1
-        val crop = if (scale > 1) {
-            Bitmap.createScaledBitmap(raw, cropWidth * scale, cropHeight * scale, true)
-                .also { raw.recycle() }
+        val insight = frameAnalyzer.analyze(screenBitmap)
+        val ocrWidth = minOf(screenBitmap.width, MAX_OCR_WIDTH)
+        val ocrHeight = (screenBitmap.height * (ocrWidth.toFloat() / screenBitmap.width))
+            .toInt().coerceAtLeast(1)
+        val ocrBitmap = if (ocrWidth != screenBitmap.width) {
+            Bitmap.createScaledBitmap(screenBitmap, ocrWidth, ocrHeight, true)
         } else {
-            raw
+            screenBitmap
         }
 
-        val image = InputImage.fromBitmap(crop, 0)
+        val image = InputImage.fromBitmap(ocrBitmap, 0)
         recognizer.process(image)
             .addOnSuccessListener { result ->
                 val tokens = result.textBlocks
                     .flatMap { it.lines }
                     .flatMap { it.elements }
                     .mapNotNull { element ->
-                        val b = element.boundingBox ?: return@mapNotNull null
-                        OcrToken(element.text.trim(), b.left, b.top, b.right, b.bottom)
+                        val bounds = element.boundingBox ?: return@mapNotNull null
+                        OcrToken(element.text.trim(), bounds.left, bounds.top, bounds.right, bounds.bottom)
                     }
-                val reading = ScoreboardParser.parse(tokens, crop.width, crop.height, result.text)
-                DebugInfo.update(
-                    crop,
-                    result.text.replace("\n", " | ").ifBlank { "(metin yok)" },
-                    "taraf=${reading.ourSide ?: "?"}  skor=" +
-                        (reading.score?.let { "${it.leftGoals}-${it.rightGoals}" } ?: "?")
+
+                val reading = ScoreboardParser.parse(
+                    tokens, ocrBitmap.width, ocrBitmap.height, result.text
                 )
+                val previewWidth = minOf(screenBitmap.width, DEBUG_PREVIEW_WIDTH)
+                val previewHeight = (screenBitmap.height *
+                    (previewWidth.toFloat() / screenBitmap.width)).toInt().coerceAtLeast(1)
+                val preview = Bitmap.createScaledBitmap(
+                    screenBitmap, previewWidth, previewHeight, true
+                )
+
+                DebugInfo.update(
+                    preview,
+                    result.text.replace("\n", " | ").ifBlank { "(metin yok)" },
+                    "taraf=" + (reading.ourSide ?: "?") + "  skor=" +
+                        (reading.score?.let { it.leftGoals.toString() + "-" + it.rightGoals } ?: "?"),
+                    insight.summary()
+                )
+                if (preview !== screenBitmap && !preview.isRecycled) preview.recycle()
                 callback(reading)
             }
-            .addOnFailureListener {
-                DebugInfo.update(crop, "OCR hatası: ${it.message}", "-")
-                callback(ScoreboardReading(null, null, "OCR error: ${it.message ?: "unknown"}"))
+            .addOnFailureListener { error ->
+                DebugInfo.update(
+                    null,
+                    "OCR hatası: " + (error.message ?: "bilinmeyen hata"),
+                    "-",
+                    insight.summary()
+                )
+                callback(ScoreboardReading(null, null, "OCR error"))
             }
             .addOnCompleteListener {
-                crop.recycle()
+                if (ocrBitmap !== screenBitmap && !ocrBitmap.isRecycled) ocrBitmap.recycle()
             }
     }
 
     fun close() {
         recognizer.close()
+        frameAnalyzer.reset()
+    }
+
+    companion object {
+        private const val MAX_OCR_WIDTH = 1920
+        private const val DEBUG_PREVIEW_WIDTH = 640
     }
 }

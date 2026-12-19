@@ -89,7 +89,7 @@ class MainActivity : Activity() {
         }, matchWidthWrapHeight())
 
         val note = TextView(this).apply {
-            text = "Not: BJK adı skor tabelasında okunabilir olmalı. Tanınamazsa sistem yanlış marş çalmamak için bekler."
+            text = "Not: Uygulama maç ekranının tamamını izler. BJK tarafı doğrulandıktan sonra takım etiketi bir karede okunmasa bile skor takibi sürer. Marş yalnızca doğrulanmış BJK golünde çalar."
             textSize = 12f
             setTextColor(Color.rgb(165, 179, 199))
             gravity = Gravity.CENTER
@@ -109,12 +109,20 @@ class MainActivity : Activity() {
     private val ui = Handler(Looper.getMainLooper())
     private lateinit var debugImage: ImageView
     private lateinit var debugText: TextView
+    private var shownDebugBitmap: android.graphics.Bitmap? = null
     private val refreshDebug = object : Runnable {
         override fun run() {
-            DebugInfo.lastCrop?.let { debugImage.setImageBitmap(it) }
+            DebugInfo.lastCrop?.let { frame ->
+                if (frame !== shownDebugBitmap && !frame.isRecycled) {
+                    debugImage.setImageBitmap(frame)
+                    DebugInfo.markDisplayed(frame)
+                    shownDebugBitmap = frame
+                }
+            }
             val age = if (DebugInfo.lastUpdateMillis == 0L) "-" else
                 "${(System.currentTimeMillis() - DebugInfo.lastUpdateMillis) / 1000} sn önce"
-            debugText.text = "Son okuma: $age\n${DebugInfo.lastParsed}\nHam OCR: ${DebugInfo.lastRawText}"
+            debugText.text = "Son okuma: $age\n" + DebugInfo.lastParsed + "\n" +
+                DebugInfo.lastFrameInsight + "\nHam OCR (tam ekran): " + DebugInfo.lastRawText
             ui.postDelayed(this, 1000)
         }
     }
@@ -122,7 +130,7 @@ class MainActivity : Activity() {
     /** Shows what the OCR last saw in the game, and lets the user tune the crop size. */
     private fun addDebugPanel(root: LinearLayout) {
         val heading = TextView(this).apply {
-            text = "🔍 Uygulamanın gördüğü alan (oyundan dönünce son kare)"
+            text = "🔍 Tam ekran görüntüsü ve maç analizi"
             textSize = 13f
             setTextColor(Color.rgb(213, 173, 67))
             setPadding(0, dp(20), 0, dp(6))
@@ -143,12 +151,13 @@ class MainActivity : Activity() {
         }
         root.addView(debugText, matchWidthWrapHeight())
 
-        root.addView(cropSlider("Kırpma genişliği", 15, 70, Settings.cropWidthPct(this)) {
-            Settings.setCrop(this, it, Settings.cropHeightPct(this))
-        }, matchWidthWrapHeight())
-        root.addView(cropSlider("Kırpma yüksekliği", 8, 40, Settings.cropHeightPct(this)) {
-            Settings.setCrop(this, Settings.cropWidthPct(this), it)
-        }, matchWidthWrapHeight())
+        val explanation = TextView(this).apply {
+            text = "Görüntünün tamamı düşük maliyetli görsel analizden geçer; skor tabelası da tam ekran OCR ile okunur."
+            textSize = 12f
+            setTextColor(Color.rgb(165, 179, 199))
+            setPadding(0, dp(8), 0, 0)
+        }
+        root.addView(explanation, matchWidthWrapHeight())
     }
 
     private fun cropSlider(label: String, min: Int, max: Int, start: Int, onChange: (Int) -> Unit): LinearLayout {
@@ -233,7 +242,7 @@ class MainActivity : Activity() {
             } else {
                 startService(serviceIntent)
             }
-            statusView.text = "Algılama başlatıldı. eFootball'a dön ve BJK'nin skor tabelasında görünmesini bekle."
+            statusView.text = "Algılama başlatıldı. eFootball'a dön; tüm maç ekranı izlenecek."
         } catch (error: Exception) {
             statusView.text = "Servis başlatılamadı: ${error.message ?: "bilinmeyen hata"}"
         }

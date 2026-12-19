@@ -1,15 +1,15 @@
 package com.goalanthem
 
 import java.util.Locale
+import kotlin.math.abs
 
-/** A parsed reading from the scoreboard area. */
+/** A parsed reading from the full game screen. */
 data class ScoreboardReading(
     val ourSide: TeamSide?,
     val score: MatchScore?,
     val rawText: String
 )
 
-/** Android-independent OCR word box, so the parser can be unit tested on a PC. */
 data class OcrToken(
     val text: String,
     val left: Int,
@@ -23,63 +23,121 @@ data class OcrToken(
 }
 
 /**
- * Turns OCR words into "which side is our team" + "what is the score".
- * Tolerant to the usual OCR slips: "0-1" read as one word, O/I read instead of 0/1,
- * and slightly wrong team codes (8JK, BJX ...).
+ * Finds BJK and the nearby score in full-screen OCR. If the label is missed
+ * for a frame, a compact score pair can still be recovered from the upper HUD;
+ * the service uses its previously confirmed BJK side and does not guess.
  */
 object ScoreboardParser {
-
-    /** Words that identify the user's team in the scoreboard. */
     var teamCodes: List<String> = listOf("BJK")
     var teamNameParts: List<String> = listOf("BESIKT")
 
-    fun parse(
-        tokens: List<OcrToken>,
-        cropWidth: Int,
-        cropHeight: Int,
-        rawText: String
-    ): ScoreboardReading {
+    private data class NumberToken(val token: OcrToken, val value: Int)
+    private data class NumberPair(val left: NumberToken, val right: NumberToken, val rank: Float)
+
+    fun parse(tokens: List<OcrToken>, cropWidth: Int, cropHeight: Int, rawText: String): ScoreboardReading {
+        if (cropWidth <= 0 || cropHeight <= 0) return ScoreboardReading(null, null, rawText)
+
         val expanded = tokens.flatMap { splitDashedScore(it) }
-
         val numbers = expanded.mapNotNull { token ->
-            val digits = asNumber(token.text) ?: return@mapNotNull null
-            if (token.cy > cropHeight * 0.72f || token.cx > cropWidth * 0.85f) return@mapNotNull null
-            token to digits
+            val value = asNumber(token.text) ?: return@mapNotNull null
+            if (token.cy > cropHeight * 0.42f || token.cx > cropWidth * 0.92f) {
+                return@mapNotNull null
+            }
+            NumberToken(token, value)
         }
 
-        val team = expanded.firstOrNull { isTeamToken(it.text) }
-
-        val chosen: List<Pair<OcrToken, Int>> = if (team != null) {
-            val band = team.height * 1.6f
-            numbers
-                .filter { kotlin.math.abs(it.first.cy - team.cy) <= band }
-                .sortedBy { kotlin.math.abs(it.first.cx - team.cx) }
-                .take(2)
-                .sortedBy { it.first.cx }
+        val team = expanded.filter { isTeamToken(it.text) }.minByOrNull { it.cy }
+        val pair = if (team != null) {
+            findTeamScorePair(team, numbers, cropWidth, cropHeight)
         } else {
-            numbers.sortedBy { it.first.cx }.take(2)
+            findFallbackScorePair(numbers, cropWidth, cropHeight)
         }
 
-        val score = if (chosen.size == 2) MatchScore(chosen[0].second, chosen[1].second) else null
-
-        val side = if (team != null && chosen.size == 2) {
-            val a = chosen[0].first.cx
-            val b = chosen[1].first.cx
+        val score = pair?.let { MatchScore(it.left.value, it.right.value) }
+        val side = if (team != null && pair != null) {
             when {
-                team.cx < a && team.cx < b -> TeamSide.LEFT
-                team.cx > a && team.cx > b -> TeamSide.RIGHT
-                else -> null // team name sits between the digits: ambiguous
+                team.cx < pair.left.token.cx && team.cx < pair.right.token.cx -> TeamSide.LEFT
+                team.cx > pair.left.token.cx && team.cx > pair.right.token.cx -> TeamSide.RIGHT
+                else -> null
             }
         } else {
             null
         }
-
         return ScoreboardReading(side, score, rawText)
+    }
+
+    private fun findTeamScorePair(
+        team: OcrToken,
+        numbers: List<NumberToken>,
+        width: Int,
+        height: Int
+    ): NumberPair? {
+        val rowTolerance = maxOf(team.height * 1.8f, height * 0.025f)
+        val aligned = numbers.filter { abs(it.token.cy - team.cy) <= rowTolerance }
+        val maxGap = maxOf(width * 0.15f, 150f)
+        val maxTeamDistance = width * 0.34f
+
+        return bestPair(aligned, maxGap, rowTolerance) { left, right ->
+            val leftSide = left.cx < team.cx
+            val rightSide = right.cx < team.cx
+            if (leftSide != rightSide) {
+                null
+            } else {
+                val firstDistance = abs(left.cx - team.cx)
+                val secondDistance = abs(right.cx - team.cx)
+                val farthest = maxOf(firstDistance, secondDistance)
+                if (farthest > maxTeamDistance) null
+                else abs(left.cy - right.cy) * 2f +
+                    abs(right.cx - left.cx) * 0.22f +
+                    (firstDistance + secondDistance) * 0.12f
+            }
+        }
+    }
+
+    /** A fallback score pair only; it never assigns a team side. */
+    private fun findFallbackScorePair(
+        numbers: List<NumberToken>,
+        width: Int,
+        height: Int
+    ): NumberPair? {
+        val hudNumbers = numbers.filter {
+            it.token.cx <= width * 0.72f && it.token.cy <= height * 0.30f
+        }
+        val maxGap = maxOf(width * 0.16f, 155f)
+        val maxDy = maxOf(height * 0.025f, 24f)
+        return bestPair(hudNumbers, maxGap, maxDy) { left, right ->
+            abs(left.cy - right.cy) * 3f +
+                abs(right.cx - left.cx) +
+                ((left.cx + right.cx) / 2f) * 0.015f +
+                ((left.cy + right.cy) / 2f) * 0.1f
+        }
+    }
+
+    private fun bestPair(
+        candidates: List<NumberToken>,
+        maxGap: Float,
+        maxDy: Float,
+        rank: (OcrToken, OcrToken) -> Float?
+    ): NumberPair? {
+        var best: NumberPair? = null
+        for (i in candidates.indices) {
+            for (j in i + 1 until candidates.size) {
+                val a = candidates[i]
+                val b = candidates[j]
+                val left = if (a.token.cx <= b.token.cx) a else b
+                val right = if (a.token.cx <= b.token.cx) b else a
+                val gap = right.token.cx - left.token.cx
+                val verticalGap = abs(left.token.cy - right.token.cy)
+                if (gap <= 0f || gap > maxGap || verticalGap > maxDy) continue
+                val value = rank(left.token, right.token) ?: continue
+                if (best == null || value < best.rank) best = NumberPair(left, right, value)
+            }
+        }
+        return best
     }
 
     private val dashed = Regex("^([0-9OoIl|]{1,2})\\s*[-–—]\\s*([0-9OoIl|]{1,2})$")
 
-    /** "1-0" read as a single word becomes two number tokens with split boxes. */
     private fun splitDashedScore(token: OcrToken): List<OcrToken> {
         val match = dashed.matchEntire(token.text.trim()) ?: return listOf(token)
         val a = match.groupValues[1]
@@ -88,20 +146,15 @@ object ScoreboardParser {
         val width = (token.right - token.left).toFloat()
         val aRight = token.left + (width * a.length / total).toInt()
         val bLeft = token.right - (width * b.length / total).toInt()
-        return listOf(
-            token.copy(text = a, right = aRight),
-            token.copy(text = b, left = bLeft)
-        )
+        return listOf(token.copy(text = a, right = aRight), token.copy(text = b, left = bLeft))
     }
 
     private val lookalike = Regex("^[0-9OoIl|]{1,2}$")
 
-    /** Returns the score number for a word, or null if the word is not a score digit. */
     fun asNumber(text: String): Int? {
         val trimmed = text.trim()
         if (!lookalike.matches(trimmed)) return null
-        val fixed = trimmed
-            .replace('O', '0').replace('o', '0')
+        val fixed = trimmed.replace('O', '0').replace('o', '0')
             .replace('I', '1').replace('l', '1').replace('|', '1')
         return fixed.toIntOrNull()?.takeIf { it in 0..30 }
     }
@@ -129,7 +182,11 @@ object ScoreboardParser {
         for (j in 0..b.length) dp[0][j] = j
         for (i in 1..a.length) for (j in 1..b.length) {
             val cost = if (a[i - 1] == b[j - 1]) 0 else 1
-            dp[i][j] = minOf(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost)
+            dp[i][j] = minOf(
+                dp[i - 1][j] + 1,
+                dp[i][j - 1] + 1,
+                dp[i - 1][j - 1] + cost
+            )
         }
         return dp[a.length][b.length]
     }

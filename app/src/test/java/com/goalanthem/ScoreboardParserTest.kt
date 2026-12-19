@@ -10,7 +10,7 @@ class ScoreboardParserTest {
         OcrToken(text, x, y, x + w, y + h)
 
     private fun parse(vararg tokens: OcrToken) =
-        ScoreboardParser.parse(tokens.toList(), 800, 300, "")
+        ScoreboardParser.parse(tokens.toList(), 800, 450, "")
 
     @Test
     fun bjkOnLeft() {
@@ -47,7 +47,12 @@ class ScoreboardParserTest {
 
     @Test
     fun fullClubNameMatches() {
-        val r = parse(t("BEŞİKTAŞ".replace(" ", ""), 20, w = 140), t("0", 200), t("0", 280), t("GALATASARAY", 350, w = 200))
+        val r = parse(
+            t("BEŞİKTAŞ".replace(" ", ""), 20, w = 140),
+            t("0", 200),
+            t("0", 280),
+            t("GALATASARAY", 350, w = 200)
+        )
         assertEquals(TeamSide.LEFT, r.ourSide)
     }
 
@@ -65,7 +70,7 @@ class ScoreboardParserTest {
 
     @Test
     fun distantTextOnAnotherRowIsIgnored() {
-        val r = parse(t("BJK", 20), t("1", 160), t("0", 240), t("7", 100, y = 220))
+        val r = parse(t("BJK", 20), t("1", 160), t("0", 240), t("7", 100, y = 300))
         assertEquals(MatchScore(1, 0), r.score)
     }
 
@@ -74,5 +79,19 @@ class ScoreboardParserTest {
         val r = parse(t("BJK", 20))
         assertNull(r.score)
         assertTrue(r.ourSide == null)
+    }
+
+    @Test
+    fun scoreCanBeReadWhenBjkLabelIsTemporarilyMissing() {
+        val r = parse(t("1", 160), t("0", 240), t("7", 100, y = 300))
+        assertNull(r.ourSide)
+        assertEquals(MatchScore(1, 0), r.score)
+    }
+
+    @Test
+    fun unrelatedNumbersOnPitchAreIgnoredByFallback() {
+        val r = parse(t("8", 80, y = 300), t("3", 150, y = 300))
+        assertNull(r.ourSide)
+        assertNull(r.score)
     }
 }

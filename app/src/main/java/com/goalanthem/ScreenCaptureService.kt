@@ -43,6 +43,8 @@ class ScreenCaptureService : Service() {
     private var confirmedScore: MatchScore? = null
     private var candidateScore: MatchScore? = null
     private var candidateScoreCount = 0
+    private var candidateSideAt = 0L
+    private var candidateScoreAt = 0L
     private var lastStatus = "Ekran izni bekleniyor"
 
     private val projectionCallback = object : MediaProjection.Callback() {
@@ -57,7 +59,7 @@ class ScreenCaptureService : Service() {
     override fun onCreate() {
         super.onCreate()
         musicPlayer = GoalMusicPlayer(this)
-        scoreboardOcr = ScoreboardOcr(this)
+        scoreboardOcr = ScoreboardOcr()
         createNotificationChannel()
     }
 
@@ -92,7 +94,7 @@ class ScreenCaptureService : Service() {
             projection = manager.getMediaProjection(resultCode, resultData)
             projection?.registerCallback(projectionCallback, Handler(mainLooper))
             startFrameCapture()
-            updateStatus("İzleme açık — skor tabelasında BJK aranıyor")
+            updateStatus("İzleme açık — tam ekran ve skor tabelası analiz ediliyor")
         } catch (security: SecurityException) {
             updateStatus("Ekran yakalama izni başlatılamadı: ${security.message}")
             stopSelf()
@@ -163,16 +165,22 @@ class ScreenCaptureService : Service() {
                 return@setOnImageAvailableListener
             }
 
-            scoreboardOcr?.analyze(bitmap) { reading ->
-                try {
-                    handleReading(reading)
-                } finally {
-                    if (!bitmap.isRecycled) bitmap.recycle()
+            try {
+                scoreboardOcr?.analyze(bitmap) { reading ->
+                    try {
+                        handleReading(reading)
+                    } finally {
+                        if (!bitmap.isRecycled) bitmap.recycle()
+                        processingFrame.set(false)
+                    }
+                } ?: run {
+                    bitmap.recycle()
                     processingFrame.set(false)
                 }
-            } ?: run {
-                bitmap.recycle()
+            } catch (error: Exception) {
+                if (!bitmap.isRecycled) bitmap.recycle()
                 processingFrame.set(false)
+                updateStatus("Tam ekran analizi hatası: " + (error.message ?: "bilinmeyen hata"))
             }
         }, captureHandler)
 
@@ -214,70 +222,104 @@ class ScreenCaptureService : Service() {
     }
 
     private fun handleReading(reading: ScoreboardReading) {
+        val now = SystemClock.elapsedRealtime()
         val side = reading.ourSide
         val score = reading.score
 
-        if (side == null) {
-            candidateSide = null
-            candidateSideCount = 0
-            candidateScore = null
-            candidateScoreCount = 0
-            if (activeSide == null) {
-                updateStatus("BJK tabelada okunamadı — marş güvenlik için beklemede")
+        // Learn the BJK side from two matching reads. A later missed team label
+        // does not erase the side already confirmed.
+        if (side != null) {
+            if (side == activeSide) {
+                candidateSide = null
+                candidateSideCount = 0
+            } else {
+                if (side == candidateSide && now - candidateSideAt <= SIDE_CONFIRMATION_WINDOW_MS) {
+                    candidateSideCount++
+                } else {
+                    candidateSide = side
+                    candidateSideCount = 1
+                }
+                candidateSideAt = now
+
+                if (candidateSideCount >= REQUIRED_CONFIRMATIONS) {
+                    val wasUnset = activeSide == null
+                    activeSide = side
+                    detector.setOurTeam(side)
+                    confirmedScore = null
+                    candidateScore = null
+                    candidateScoreCount = 0
+                    candidateScoreAt = 0L
+                    candidateSide = null
+                    candidateSideCount = 0
+                    updateStatus(
+                        if (wasUnset) {
+                            "BJK " + (if (side == TeamSide.LEFT) "sol" else "sağ") +
+                                " tarafta tanındı; tam ekran skor takibi aktif"
+                        } else {
+                            "BJK tarafı güncellendi; skor yeniden doğrulanıyor"
+                        }
+                    )
+                }
             }
+        }
+
+        if (activeSide == null) {
+            updateStatus("Tam ekran izleniyor — BJK takım etiketi aranıyor")
             return
         }
 
-        if (side != candidateSide) {
-            candidateSide = side
-            candidateSideCount = 1
-        } else {
-            candidateSideCount++
-        }
+        // A possible side switch is ignored until two reads agree. A null label
+        // is not a switch: keep using the previously confirmed BJK side.
+        if (side != null && side != activeSide) return
 
-        // Require two consecutive recognitions before accepting a side change.
-        if (activeSide != side && candidateSideCount >= REQUIRED_CONFIRMATIONS) {
-            activeSide = side
-            detector.setOurTeam(side)
-            confirmedScore = null
-            candidateScore = null
-            candidateScoreCount = 0
-            updateStatus("BJK ${if (side == TeamSide.LEFT) "sol" else "sağ"} tarafta tanındı; skor doğrulanıyor")
-        }
-
-        if (activeSide != side) return
         if (score == null) {
-            candidateScore = null
-            candidateScoreCount = 0
+            if (candidateScore != null && now - candidateScoreAt > SCORE_CONFIRMATION_WINDOW_MS) {
+                candidateScore = null
+                candidateScoreCount = 0
+                candidateScoreAt = 0L
+            }
+            if (confirmedScore == null) updateStatus("BJK tanındı — skor tabelası okunuyor")
             return
         }
 
         val previousConfirmed = confirmedScore
         if (previousConfirmed == null) {
             confirmedScore = score
-            detector.update(score) // Seed the detector; this is not a goal event.
-            updateStatus("BJK tanındı — skor takibi aktif (${score.leftGoals}-${score.rightGoals})")
+            detector.update(score)
+            candidateScore = null
+            candidateScoreCount = 0
+            candidateScoreAt = 0L
+            updateStatus(
+                "BJK tanındı — skor takibi aktif (" +
+                    score.leftGoals + "-" + score.rightGoals + ")"
+            )
             return
         }
 
         if (score == previousConfirmed) {
             candidateScore = null
             candidateScoreCount = 0
+            candidateScoreAt = 0L
             return
         }
 
-        if (score != candidateScore) {
+        // Two matching readings inside the time window confirm a score change.
+        // A single missed OCR frame no longer throws away the candidate.
+        if (score != candidateScore || now - candidateScoreAt > SCORE_CONFIRMATION_WINDOW_MS) {
             candidateScore = score
             candidateScoreCount = 1
+            candidateScoreAt = now
             return
         }
 
         candidateScoreCount++
+        candidateScoreAt = now
         if (candidateScoreCount < REQUIRED_CONFIRMATIONS) return
 
         confirmedScore = score
         candidateScore = null
         candidateScoreCount = 0
+        candidateScoreAt = 0L
 
         when (detector.update(score)) {
             GoalResult.OUR_GOAL -> {
@@ -291,7 +333,7 @@ class ScreenCaptureService : Service() {
                 musicPlayer.stop()
                 updateStatus("Rakip golü — marş çalınmadı")
             }
-            GoalResult.NO_GOAL -> updateStatus("Skor sabit — izleme sürüyor")
+            GoalResult.NO_GOAL -> updateStatus("Skor sabit — tam ekran izleme sürüyor")
             GoalResult.UNKNOWN -> updateStatus("Skor değişti fakat gol tarafı doğrulanamadı")
         }
     }
@@ -370,7 +412,9 @@ class ScreenCaptureService : Service() {
 
         private const val CHANNEL_ID = "goal_anthem_capture"
         private const val NOTIFICATION_ID = 4103
-        private const val ANALYSIS_INTERVAL_MS = 600L
+        private const val ANALYSIS_INTERVAL_MS = 350L
         private const val REQUIRED_CONFIRMATIONS = 2
+        private const val SIDE_CONFIRMATION_WINDOW_MS = 1500L
+        private const val SCORE_CONFIRMATION_WINDOW_MS = 1500L
     }
 }

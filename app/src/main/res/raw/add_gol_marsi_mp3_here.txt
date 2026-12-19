@@ -1,0 +1,4 @@
+Bu klasöre kendi kullanım hakkına sahip olduğun MP3 dosyasını koy.
+Dosya adı tam olarak: gol_marsi.mp3
+Konum: app/src/main/res/raw/gol_marsi.mp3
+Dosya adı yalnızca küçük harf ve alt çizgi içermelidir.

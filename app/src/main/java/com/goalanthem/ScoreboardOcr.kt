@@ -50,7 +50,7 @@ class ScoreboardOcr(private val context: Context) {
                 val reading = ScoreboardParser.parse(tokens, crop.width, crop.height, result.text)
                 DebugInfo.update(
                     crop,
-                    result.text.replace('\n', ' | ').ifBlank { "(metin yok)" },
+                    result.text.replace("\n", " | ").ifBlank { "(metin yok)" },
                     "taraf=${reading.ourSide ?: "?"}  skor=" +
                         (reading.score?.let { "${it.leftGoals}-${it.rightGoals}" } ?: "?")
                 )

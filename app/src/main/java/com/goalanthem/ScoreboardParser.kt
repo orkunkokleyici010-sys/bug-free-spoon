@@ -8,8 +8,15 @@ data class ScoreboardReading(
     val ourSide: TeamSide?,
     val score: MatchScore?,
     val rawText: String,
-    val goalCelebrationMenuDetected: Boolean = false
+    val goalCelebrationMenuDetected: Boolean = false,
+    val scoreAnchor: ScoreboardAnchor? = null
 )
+
+data class ScoreboardAnchor(val xFraction: Float, val yFraction: Float) {
+    fun contains(x: Float, y: Float): Boolean =
+        kotlin.math.abs(xFraction - x) <= 0.085f &&
+            kotlin.math.abs(yFraction - y) <= 0.055f
+}
 
 data class OcrToken(
     val text: String,
@@ -33,9 +40,18 @@ object ScoreboardParser {
     var teamNameParts: List<String> = listOf("BESIKTAS", "BESIK")
 
     private data class NumberToken(val token: OcrToken, val value: Int)
-    private data class NumberPair(val left: NumberToken, val right: NumberToken, val rank: Float)
+    private data class NumberPair(val left: NumberToken, val right: NumberToken, val rank: Float) {
+        val centerX: Float get() = (left.token.cx + right.token.cx) / 2f
+        val centerY: Float get() = (left.token.cy + right.token.cy) / 2f
+    }
 
-    fun parse(tokens: List<OcrToken>, cropWidth: Int, cropHeight: Int, rawText: String): ScoreboardReading {
+    fun parse(
+        tokens: List<OcrToken>,
+        cropWidth: Int,
+        cropHeight: Int,
+        rawText: String,
+        expectedAnchor: ScoreboardAnchor? = null
+    ): ScoreboardReading {
         if (cropWidth <= 0 || cropHeight <= 0) {
             return ScoreboardReading(
                 null, null, rawText,
@@ -54,7 +70,7 @@ object ScoreboardParser {
 
         val teamCandidates = expanded.filter { isTeamToken(it.text) }
         val pairedTeam = teamCandidates.mapNotNull { candidate ->
-            findTeamScorePair(candidate, numbers, cropWidth, cropHeight)
+            findTeamScorePair(candidate, numbers, cropWidth, cropHeight, expectedAnchor)
                 ?.let { candidate to it }
         }.minByOrNull { (candidate, pair) ->
             pair.rank + candidate.cy * 0.01f
@@ -62,7 +78,8 @@ object ScoreboardParser {
         val team = pairedTeam?.first
         // Recover a score from the upper HUD if the BJK label's OCR box is
         // temporarily unreliable. Never infer the side from that fallback.
-        val pair = pairedTeam?.second ?: findFallbackScorePair(numbers, cropWidth, cropHeight)
+        val pair = pairedTeam?.second ?:
+            findFallbackScorePair(numbers, cropWidth, cropHeight, expectedAnchor)
 
         val score = pair?.let { MatchScore(it.left.value, it.right.value) }
         val pairedScore = pairedTeam?.second
@@ -75,9 +92,13 @@ object ScoreboardParser {
         } else {
             null
         }
+        val trustedAnchor = pairedTeam?.second?.let {
+            ScoreboardAnchor(it.centerX / cropWidth, it.centerY / cropHeight)
+        }
         return ScoreboardReading(
             side, score, rawText,
-            GoalMomentCueDetector.isGoalCelebrationMenu(rawText)
+            GoalMomentCueDetector.isGoalCelebrationMenu(rawText),
+            trustedAnchor
         )
     }
 
@@ -85,14 +106,15 @@ object ScoreboardParser {
         team: OcrToken,
         numbers: List<NumberToken>,
         width: Int,
-        height: Int
+        height: Int,
+        expectedAnchor: ScoreboardAnchor?
     ): NumberPair? {
         val rowTolerance = maxOf(team.height * 1.8f, height * 0.025f)
         val aligned = numbers.filter { abs(it.token.cy - team.cy) <= rowTolerance }
         val maxGap = maxOf(width * 0.15f, 150f)
         val maxTeamDistance = width * 0.34f
 
-        return bestPair(aligned, maxGap, rowTolerance) { left, right ->
+        return bestPair(aligned, maxGap, rowTolerance, width, height, expectedAnchor) { left, right ->
             val leftSide = left.cx < team.cx
             val rightSide = right.cx < team.cx
             if (leftSide != rightSide) {
@@ -113,14 +135,15 @@ object ScoreboardParser {
     private fun findFallbackScorePair(
         numbers: List<NumberToken>,
         width: Int,
-        height: Int
+        height: Int,
+        expectedAnchor: ScoreboardAnchor?
     ): NumberPair? {
         val hudNumbers = numbers.filter {
             it.token.cx <= width * 0.72f && it.token.cy <= height * 0.30f
         }
         val maxGap = maxOf(width * 0.16f, 155f)
         val maxDy = maxOf(height * 0.025f, 24f)
-        return bestPair(hudNumbers, maxGap, maxDy) { left, right ->
+        return bestPair(hudNumbers, maxGap, maxDy, width, height, expectedAnchor) { left, right ->
             abs(left.cy - right.cy) * 3f +
                 abs(right.cx - left.cx) +
                 ((left.cx + right.cx) / 2f) * 0.015f +
@@ -132,6 +155,9 @@ object ScoreboardParser {
         candidates: List<NumberToken>,
         maxGap: Float,
         maxDy: Float,
+        width: Int,
+        height: Int,
+        expectedAnchor: ScoreboardAnchor?,
         rank: (OcrToken, OcrToken) -> Float?
     ): NumberPair? {
         var best: NumberPair? = null
@@ -144,6 +170,11 @@ object ScoreboardParser {
                 val gap = right.token.cx - left.token.cx
                 val verticalGap = abs(left.token.cy - right.token.cy)
                 if (gap <= 0f || gap > maxGap || verticalGap > maxDy) continue
+                if (expectedAnchor != null) {
+                    val centerX = ((left.cx + right.cx) / 2f) / width
+                    val centerY = ((left.cy + right.cy) / 2f) / height
+                    if (!expectedAnchor.contains(centerX, centerY)) continue
+                }
                 val value = rank(left.token, right.token) ?: continue
                 if (best == null || value < best.rank) best = NumberPair(left, right, value)
             }

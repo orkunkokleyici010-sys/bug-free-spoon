@@ -51,6 +51,7 @@ class ScreenCaptureService : Service() {
     private var regressionAt = 0L
     private var contradictionCount = 0
     private var lastStatus = "Ekran izni bekleniyor"
+    private var currentMessage = "Ekran izni bekleniyor"
 
     private val projectionCallback = object : MediaProjection.Callback() {
         override fun onStop() {
@@ -356,10 +357,7 @@ class ScreenCaptureService : Service() {
             candidateScore = null
             candidateScoreCount = 0
             candidateScoreAt = 0L
-            updateStatus(
-                "BJK tanındı — skor takibi aktif (" +
-                    score.leftGoals + "-" + score.rightGoals + ")"
-            )
+            updateStatus("BJK tanındı — skor takibi aktif")
             return
         }
 
@@ -467,9 +465,23 @@ class ScreenCaptureService : Service() {
         }
     }
 
+    /** Notification title: the tracked score from BJK's point of view, once known. */
+    private fun scoreTitle(): String {
+        val side = activeSide
+        val score = confirmedScore
+        if (side == null || score == null) return "eFootball Goal Anthem"
+        val ours = if (side == TeamSide.LEFT) score.leftGoals else score.rightGoals
+        val theirs = if (side == TeamSide.LEFT) score.rightGoals else score.leftGoals
+        return "Skor: BJK $ours - $theirs Rakip"
+    }
+
     private fun updateStatus(message: String) {
-        if (message == lastStatus) return
-        lastStatus = message
+        // The key includes the score so the notification refreshes whenever the
+        // tracked score changes, not only when the status text changes.
+        val key = scoreTitle() + "|" + message
+        if (key == lastStatus) return
+        lastStatus = key
+        currentMessage = message
         val manager = getSystemService(NotificationManager::class.java)
         manager.notify(NOTIFICATION_ID, buildNotification(message))
     }
@@ -482,12 +494,15 @@ class ScreenCaptureService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         return Notification.Builder(this, CHANNEL_ID)
-            .setContentTitle("eFootball Goal Anthem")
+            .setContentTitle(scoreTitle())
             .setContentText(message)
+            .setStyle(Notification.BigTextStyle().bigText(message))
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setContentIntent(openApp)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
             .build()
     }
 

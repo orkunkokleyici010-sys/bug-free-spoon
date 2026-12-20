@@ -46,12 +46,7 @@ class ScreenCaptureService : Service() {
     private var candidateScoreCount = 0
     private var candidateScoreAt = 0L
     private var lastGoalCueAt = 0L
-    private var regressionScore: MatchScore? = null
-    private var regressionCount = 0
-    private var regressionAt = 0L
-    private var contradictionCount = 0
     private var lastStatus = "Ekran izni bekleniyor"
-    private var currentMessage = "Ekran izni bekleniyor"
 
     private val projectionCallback = object : MediaProjection.Callback() {
         override fun onStop() {
@@ -266,28 +261,6 @@ class ScreenCaptureService : Service() {
         return Bitmap.createBitmap(pixels, outWidth, outHeight, Bitmap.Config.ARGB_8888)
     }
 
-    /**
-     * Forgets the current match (side lock, score, pending confirmations) so the
-     * next readings start from scratch. Used for a new match or when an earlier
-     * confirmation turns out to have been wrong.
-     */
-    private fun resetMatchTracking(reason: String) {
-        activeSide = null
-        sideConsensus.reset()
-        detector.reset()
-        confirmedScore = null
-        candidateScore = null
-        candidateScoreCount = 0
-        candidateScoreAt = 0L
-        regressionScore = null
-        regressionCount = 0
-        regressionAt = 0L
-        contradictionCount = 0
-        lastGoalCueAt = 0L
-        DebugInfo.recordDiagnostic(reason)
-        updateStatus("Yeni maç algılandı — BJK tarafı yeniden doğrulanıyor")
-    }
-
     private fun handleReading(reading: ScoreboardReading) {
         val now = SystemClock.elapsedRealtime()
         val side = reading.ourSide
@@ -300,8 +273,7 @@ class ScreenCaptureService : Service() {
         }
 
         // Build a small OCR majority before locking the BJK scoreboard side.
-        // Once locked, a single contradictory OCR frame cannot flip the team;
-        // a long unbroken run of contradictions means a new match, so relock.
+        // Once locked, a single contradictory OCR frame cannot flip the team.
         val votedSide = sideConsensus.observe(side, now)
         if (activeSide == null && votedSide != null) {
             activeSide = votedSide
@@ -310,23 +282,14 @@ class ScreenCaptureService : Service() {
             candidateScore = null
             candidateScoreCount = 0
             candidateScoreAt = 0L
-            contradictionCount = 0
             updateStatus(
                 "BJK " + (if (votedSide == TeamSide.LEFT) "sol" else "sağ") +
                     " tarafta çoğunlukla doğrulandı; skor takibi aktif"
             )
         } else if (activeSide != null && side != null && side != activeSide) {
-            contradictionCount++
             DebugInfo.recordDiagnostic(
-                "Takım etiketi çelişkisi ($contradictionCount/$CONTRADICTIONS_TO_RELOCK): " +
-                    "OCR=$side, kilitli BJK=$activeSide"
+                "Takım etiketi çelişkisi: OCR=$side, kilitli BJK=$activeSide; kilit korunuyor"
             )
-            if (contradictionCount >= CONTRADICTIONS_TO_RELOCK) {
-                resetMatchTracking("BJK tarafı art arda farklı okundu; yeni maç varsayılıyor")
-                return
-            }
-        } else if (side != null) {
-            contradictionCount = 0
         }
 
         DebugInfo.recordOcrReading(
@@ -357,7 +320,10 @@ class ScreenCaptureService : Service() {
             candidateScore = null
             candidateScoreCount = 0
             candidateScoreAt = 0L
-            updateStatus("BJK tanındı — skor takibi aktif")
+            updateStatus(
+                "BJK tanındı — skor takibi aktif (" +
+                    score.leftGoals + "-" + score.rightGoals + ")"
+            )
             return
         }
 
@@ -367,34 +333,13 @@ class ScreenCaptureService : Service() {
             candidateScore = null
             candidateScoreCount = 0
             candidateScoreAt = 0L
-            // A single lower read is ignored as OCR noise. The same lower score
-            // read repeatedly means a new match (or a wrong earlier confirmation),
-            // so start over instead of staying locked out for the whole session.
-            if (score == regressionScore && now - regressionAt <= SCORE_CONFIRMATION_WINDOW_MS) {
-                regressionCount++
-            } else {
-                regressionScore = score
-                regressionCount = 1
-            }
-            regressionAt = now
-            if (regressionCount >= REGRESSION_CONFIRMATIONS) {
-                resetMatchTracking(
-                    "Düşük skor tekrar okundu: " +
-                        previousConfirmed.leftGoals + "-" + previousConfirmed.rightGoals +
-                        " → " + score.leftGoals + "-" + score.rightGoals +
-                        "; yeni maç kabul edildi"
-                )
-            } else {
-                DebugInfo.recordDiagnostic(
-                    "Şüpheli skor gerilemesi bekletiliyor ($regressionCount/$REGRESSION_CONFIRMATIONS): " +
-                        previousConfirmed.leftGoals + "-" + previousConfirmed.rightGoals +
-                        " → " + score.leftGoals + "-" + score.rightGoals
-                )
-            }
+            DebugInfo.recordDiagnostic(
+                "Şüpheli skor gerilemesi reddedildi: " +
+                    previousConfirmed.leftGoals + "-" + previousConfirmed.rightGoals +
+                    " → " + score.leftGoals + "-" + score.rightGoals
+            )
             return
         }
-        regressionScore = null
-        regressionCount = 0
 
         if (score == previousConfirmed) {
             candidateScore = null
@@ -465,23 +410,9 @@ class ScreenCaptureService : Service() {
         }
     }
 
-    /** Notification title: the tracked score from BJK's point of view, once known. */
-    private fun scoreTitle(): String {
-        val side = activeSide
-        val score = confirmedScore
-        if (side == null || score == null) return "eFootball Goal Anthem"
-        val ours = if (side == TeamSide.LEFT) score.leftGoals else score.rightGoals
-        val theirs = if (side == TeamSide.LEFT) score.rightGoals else score.leftGoals
-        return "Skor: BJK $ours - $theirs Rakip"
-    }
-
     private fun updateStatus(message: String) {
-        // The key includes the score so the notification refreshes whenever the
-        // tracked score changes, not only when the status text changes.
-        val key = scoreTitle() + "|" + message
-        if (key == lastStatus) return
-        lastStatus = key
-        currentMessage = message
+        if (message == lastStatus) return
+        lastStatus = message
         val manager = getSystemService(NotificationManager::class.java)
         manager.notify(NOTIFICATION_ID, buildNotification(message))
     }
@@ -494,15 +425,12 @@ class ScreenCaptureService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         return Notification.Builder(this, CHANNEL_ID)
-            .setContentTitle(scoreTitle())
+            .setContentTitle("eFootball Goal Anthem")
             .setContentText(message)
-            .setStyle(Notification.BigTextStyle().bigText(message))
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setContentIntent(openApp)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .setShowWhen(false)
-            .setVisibility(Notification.VISIBILITY_PUBLIC)
             .build()
     }
 
@@ -564,8 +492,6 @@ class ScreenCaptureService : Service() {
         private const val OCR_INTERVAL_MS = 400L
         private const val SAMPLE_WIDTH = 480
         private const val REQUIRED_CONFIRMATIONS = 2
-        private const val REGRESSION_CONFIRMATIONS = 3
-        private const val CONTRADICTIONS_TO_RELOCK = 6
         private const val SCORE_CONFIRMATION_WINDOW_MS = 1800L
         private const val GOAL_CUE_SCORE_WINDOW_MS = 12_000L
     }

@@ -1,7 +1,10 @@
 package com.goalanthem
 
 import android.graphics.Bitmap
+import java.text.SimpleDateFormat
 import java.util.ArrayDeque
+import java.util.Date
+import java.util.Locale
 
 /** Keeps the last sampled full-screen preview and a short OCR decision history. */
 object DebugInfo {
@@ -19,7 +22,14 @@ object DebugInfo {
     private var musicStarts = 0
     private var musicFailures = 0
     private var visualCandidates = 0
+
+    // Short mixed history shown on screen.
     private val history = ArrayDeque<String>()
+    // Longer separate logs used only for the shared report, so frequent OCR lines
+    // never push the rare goal/decision events out of the report.
+    private val eventLog = ArrayDeque<String>()
+    private val ocrLog = ArrayDeque<String>()
+    private val clock = SimpleDateFormat("HH:mm:ss", Locale.US)
     @Volatile var lastGoalMillis: Long = 0L
 
     @Synchronized
@@ -50,33 +60,47 @@ object DebugInfo {
         appendHistory(
             "OCR BJK=${reading.ourSide ?: "-"} kilit=${lockedSide ?: "-"} " +
                 "oy=$votes skor=$score referans=$trusted menü=${reading.goalCelebrationMenuDetected} " +
-                "metin=$raw"
+                "metin=$raw",
+            isEvent = false
         )
     }
 
     @Synchronized
     fun recordDiagnostic(message: String) {
-        appendHistory("OLAY: " + message.take(180))
+        appendHistory("OLAY: " + message.take(180), isEvent = true)
     }
 
     @Synchronized
-    private fun appendHistory(line: String) {
+    private fun appendHistory(line: String, isEvent: Boolean) {
         history.addLast(line)
         while (history.size > HISTORY_LIMIT) history.removeFirst()
         lastOcrHistory = history.joinToString("\n")
+
+        val stamped = clock.format(Date()) + " " + line
+        if (isEvent) {
+            eventLog.addLast(stamped)
+            while (eventLog.size > EVENT_LOG_LIMIT) eventLog.removeFirst()
+        } else {
+            ocrLog.addLast(stamped)
+            while (ocrLog.size > OCR_LOG_LIMIT) ocrLog.removeFirst()
+        }
     }
 
     @Synchronized
     fun diagnosticReport(): String {
         return buildString {
-            appendLine("Goal Anthem hata raporu")
+            appendLine("Goal Anthem hata raporu (${clock.format(Date())})")
             appendLine("Son durum: $lastStatus")
             appendLine("Son ayrıştırma: $lastParsed")
             appendLine("Son gol: $lastGoalInfo")
             appendLine("Görsel analiz: $lastFrameInsight")
             appendLine("Ham OCR: $lastRawText")
-            appendLine("Geçmiş:")
-            appendLine(lastOcrHistory)
+            appendLine()
+            appendLine("Olaylar (son ${eventLog.size}, saatli):")
+            eventLog.forEach { appendLine(it) }
+            appendLine()
+            appendLine("Son OCR okumaları (son ${ocrLog.size}, saatli):")
+            ocrLog.forEach { appendLine(it) }
         }
     }
 
@@ -106,7 +130,7 @@ object DebugInfo {
             GoalResult.NO_GOAL -> "Skor değişmedi"
         }
         lastGoalInfo = "Gol olayı $goalEvents: $description"
-        appendHistory(lastGoalInfo)
+        appendHistory(lastGoalInfo, isEvent = true)
     }
 
     /** Called on the UI thread after ImageView receives the new bitmap. */
@@ -120,4 +144,6 @@ object DebugInfo {
     }
 
     private const val HISTORY_LIMIT = 12
+    private const val EVENT_LOG_LIMIT = 80
+    private const val OCR_LOG_LIMIT = 40
 }

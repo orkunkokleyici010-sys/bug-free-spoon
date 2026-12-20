@@ -127,6 +127,33 @@ class ScoreboardParserTest {
         assertEquals(TeamSide.LEFT, reading.ourSide)
     }
 
+
+    @Test
+    fun anchoredFallbackIgnoresACloserUnrelatedHudNumberPair() {
+        val anchor = ScoreboardAnchor(0.2875f, 0.2333f)
+        val reading = ScoreboardParser.parse(
+            listOf(
+                t("1", 160, y = 90),
+                t("0", 240, y = 90),
+                t("8", 430, y = 20),
+                t("3", 500, y = 20)
+            ),
+            800, 450, "", anchor
+        )
+        assertEquals(MatchScore(1, 0), reading.score)
+        assertNull(reading.ourSide)
+    }
+
+    @Test
+    fun anchoredFallbackRejectsNumbersOutsideTheVerifiedScoreArea() {
+        val anchor = ScoreboardAnchor(0.2875f, 0.2333f)
+        val reading = ScoreboardParser.parse(
+            listOf(t("8", 430, y = 20), t("3", 500, y = 20)),
+            800, 450, "", anchor
+        )
+        assertNull(reading.score)
+    }
+
     @Test
     fun unrelatedNumbersOnPitchAreIgnoredByFallback() {
         val r = parse(t("8", 80, y = 300), t("3", 150, y = 300))

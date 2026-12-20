@@ -40,6 +40,8 @@ class ScreenCaptureService : Service() {
     private var lastVisualAnalysisAt = 0L
     private var lastOcrAt = 0L
     private var activeSide: TeamSide? = null
+    private var manualSide: TeamSide? = null
+    @Volatile private var scoreAnchor: ScoreboardAnchor? = null
     private val sideConsensus = TeamSideConsensus()
     private var confirmedScore: MatchScore? = null
     private var candidateScore: MatchScore? = null
@@ -78,6 +80,22 @@ class ScreenCaptureService : Service() {
             return START_NOT_STICKY
         }
 
+        manualSide = when (intent.getStringExtra(EXTRA_OUR_SIDE)) {
+            "LEFT" -> TeamSide.LEFT
+            "RIGHT" -> TeamSide.RIGHT
+            else -> null
+        }
+        activeSide = manualSide
+        scoreAnchor = null
+        confirmedScore = null
+        candidateScore = null
+        candidateScoreCount = 0
+        candidateScoreAt = 0L
+        lastGoalCueAt = 0L
+        sideConsensus.reset()
+        detector.reset()
+        manualSide?.let { detector.setOurTeam(it) }
+
         try {
             val notification = buildNotification("Ekran izni etkinleştiriliyor")
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -95,7 +113,13 @@ class ScreenCaptureService : Service() {
             projection = manager.getMediaProjection(resultCode, resultData)
             projection?.registerCallback(projectionCallback, Handler(mainLooper))
             startFrameCapture()
-            updateStatus("İzleme açık — tam ekran ve skor tabelası analiz ediliyor")
+            updateStatus(
+                manualSide?.let {
+                    "İzleme açık — BJK " +
+                        (if (it == TeamSide.LEFT) "sol" else "sağ") +
+                        " taraf olarak sabitlendi"
+                } ?: "İzleme açık — BJK tarafı otomatik tanınıyor"
+            )
         } catch (security: SecurityException) {
             updateStatus("Ekran yakalama izni başlatılamadı: ${security.message}")
             stopSelf()
@@ -172,7 +196,7 @@ class ScreenCaptureService : Service() {
 
                     if (bitmap != null) {
                         try {
-                            scoreboardOcr?.analyze(bitmap) { reading ->
+                            scoreboardOcr?.analyze(bitmap, scoreAnchor) { reading ->
                                 try {
                                     handleReading(reading)
                                 } finally {
@@ -274,7 +298,7 @@ class ScreenCaptureService : Service() {
 
         // Build a small OCR majority before locking the BJK scoreboard side.
         // Once locked, a single contradictory OCR frame cannot flip the team.
-        val votedSide = sideConsensus.observe(side, now)
+        val votedSide = manualSide ?: sideConsensus.observe(side, now)
         if (activeSide == null && votedSide != null) {
             activeSide = votedSide
             detector.setOurTeam(votedSide)
@@ -293,13 +317,31 @@ class ScreenCaptureService : Service() {
         }
 
         DebugInfo.recordOcrReading(
-            reading, activeSide, confirmedScore, sideConsensus.summary(now)
+            reading, activeSide, confirmedScore,
+            manualSide?.let { "Elle seçildi: $it" } ?: sideConsensus.summary(now)
         )
 
         if (activeSide == null) {
             updateStatus(
                 "BJK tarafı henüz net değil — " + sideConsensus.summary(now)
             )
+            return
+        }
+
+        // Lock the score-pair coordinates only when OCR has paired a BJK label
+        // with that pair. Subsequent frames must read numbers at this same HUD location.
+        if (scoreAnchor == null && reading.scoreAnchor != null &&
+            (manualSide != null || side == activeSide)
+        ) {
+            scoreAnchor = reading.scoreAnchor
+            DebugInfo.recordDiagnostic(
+                "Skor alanı kilitlendi: x=" +
+                    (reading.scoreAnchor.xFraction * 100f).toInt() + "% y=" +
+                    (reading.scoreAnchor.yFraction * 100f).toInt() + "%"
+            )
+        }
+        if (scoreAnchor == null) {
+            updateStatus("BJK tarafı seçildi — gerçek skor alanı doğrulanıyor")
             return
         }
 
@@ -315,6 +357,21 @@ class ScreenCaptureService : Service() {
 
         val previousConfirmed = confirmedScore
         if (previousConfirmed == null) {
+            // Establish the first baseline only after two matching reads.
+            // A one-frame OCR mistake must not become the reference score.
+            if (score != candidateScore ||
+                now - candidateScoreAt > SCORE_CONFIRMATION_WINDOW_MS
+            ) {
+                candidateScore = score
+                candidateScoreCount = 1
+                candidateScoreAt = now
+                updateStatus("BJK doğrulandı — başlangıç skoru sabitleniyor")
+                return
+            }
+            candidateScoreCount++
+            candidateScoreAt = now
+            if (candidateScoreCount < REQUIRED_CONFIRMATIONS) return
+
             confirmedScore = score
             detector.update(score)
             candidateScore = null
@@ -459,6 +516,8 @@ class ScreenCaptureService : Service() {
         scoreboardOcr?.close()
         scoreboardOcr = null
         frameAnalyzer.reset()
+        scoreAnchor = null
+        manualSide = null
         lastGoalCueAt = 0L
         lastVisualAnalysisAt = 0L
         lastOcrAt = 0L
@@ -485,6 +544,7 @@ class ScreenCaptureService : Service() {
         const val ACTION_START = "com.goalanthem.action.START"
         const val EXTRA_RESULT_CODE = "extra_result_code"
         const val EXTRA_RESULT_DATA = "extra_result_data"
+        const val EXTRA_OUR_SIDE = "extra_our_side"
 
         private const val CHANNEL_ID = "goal_anthem_capture"
         private const val NOTIFICATION_ID = 4103
@@ -493,6 +553,6 @@ class ScreenCaptureService : Service() {
         private const val SAMPLE_WIDTH = 480
         private const val REQUIRED_CONFIRMATIONS = 2
         private const val SCORE_CONFIRMATION_WINDOW_MS = 1800L
-        private const val GOAL_CUE_SCORE_WINDOW_MS = 12_000L
+        private const val GOAL_CUE_SCORE_WINDOW_MS = 5_000L
     }
 }

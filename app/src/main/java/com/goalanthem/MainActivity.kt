@@ -12,6 +12,7 @@ import android.os.Bundle
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.ImageView
@@ -21,6 +22,8 @@ import android.os.Handler
 import android.os.Looper
 import android.media.projection.MediaProjectionConfig
 import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.TextView
 
 class MainActivity : Activity() {
@@ -58,6 +61,66 @@ class MainActivity : Activity() {
             setPadding(0, dp(12), 0, dp(22))
         }
         root.addView(subtitle, matchWidthWrapHeight())
+
+        // A manual side lock avoids relying on a single imperfect OCR team-label read.
+        val sidePreferences = getSharedPreferences(SIDE_PREFERENCES, Context.MODE_PRIVATE)
+        val sideHeading = TextView(this).apply {
+            text = "BJK skor tabelasında hangi tarafta?"
+            textSize = 14f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, dp(4))
+        }
+        root.addView(sideHeading, matchWidthWrapHeight())
+
+        val sideGroup = RadioGroup(this).apply {
+            orientation = RadioGroup.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        val sideOptions = listOf(
+            "AUTO" to "Otomatik",
+            "LEFT" to "BJK solda",
+            "RIGHT" to "BJK sağda"
+        )
+        val sideRadioIds = sideOptions.associate { (value, label) ->
+            val radio = RadioButton(this).apply {
+                id = View.generateViewId()
+                text = label
+                textSize = 13f
+                setTextColor(Color.rgb(220, 229, 241))
+                buttonTintList = android.content.res.ColorStateList.valueOf(
+                    Color.rgb(213, 173, 67)
+                )
+            }
+            sideGroup.addView(radio, RadioGroup.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            ))
+            value to radio.id
+        }
+        val savedSide = sidePreferences.getString(KEY_OUR_SIDE, "AUTO") ?: "AUTO"
+        sideGroup.check(sideRadioIds[savedSide] ?: sideRadioIds.getValue("AUTO"))
+        sideGroup.setOnCheckedChangeListener { _, checkedId ->
+            val selected = sideRadioIds.entries.firstOrNull { it.value == checkedId }?.key
+                ?: "AUTO"
+            sidePreferences.edit().putString(KEY_OUR_SIDE, selected).apply()
+            if (::statusView.isInitialized) {
+                statusView.text = when (selected) {
+                    "LEFT" -> "BJK sol taraf olarak sabitlendi."
+                    "RIGHT" -> "BJK sağ taraf olarak sabitlendi."
+                    else -> "BJK tarafı otomatik tanınacak."
+                }
+            }
+        }
+        root.addView(sideGroup, matchWidthWrapHeight())
+
+        val sideHelp = TextView(this).apply {
+            text = "Daha doğru sınıflandırma için maça başlamadan önce tabelada BJK'nın bulunduğu tarafı seç. Emin değilsen Otomatik'i kullan."
+            textSize = 11f
+            setTextColor(Color.rgb(165, 179, 199))
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, dp(14))
+        }
+        root.addView(sideHelp, matchWidthWrapHeight())
 
         statusView = TextView(this).apply {
             text = "Hazır. Önce MP3 dosyanı ekleyebilir, sonra ekran iznini başlatabilirsin."
@@ -246,6 +309,11 @@ class MainActivity : Activity() {
             action = ScreenCaptureService.ACTION_START
             putExtra(ScreenCaptureService.EXTRA_RESULT_CODE, resultCode)
             putExtra(ScreenCaptureService.EXTRA_RESULT_DATA, data)
+            putExtra(
+                ScreenCaptureService.EXTRA_OUR_SIDE,
+                getSharedPreferences(SIDE_PREFERENCES, MODE_PRIVATE)
+                    .getString(KEY_OUR_SIDE, "AUTO") ?: "AUTO"
+            )
         }
 
         try {
@@ -284,6 +352,8 @@ class MainActivity : Activity() {
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     companion object {
+        private const val SIDE_PREFERENCES = "goal_anthem_side_preferences"
+        private const val KEY_OUR_SIDE = "our_side"
         private const val REQUEST_CAPTURE = 7001
         private const val REQUEST_NOTIFICATIONS = 7002
     }

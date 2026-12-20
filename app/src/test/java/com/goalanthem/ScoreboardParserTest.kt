@@ -40,7 +40,7 @@ class ScoreboardParserTest {
     @Test
     fun trustedScoreAnchorComesOnlyFromBjkAndItsPairedScore() {
         val reading = parse(t("BJK", 20), t("1", 160), t("0", 240), t("GAL", 320))
-        assertEquals(ScoreboardAnchor(0.2875f, 0.1444f), reading.scoreAnchor)
+        assertEquals(ScoreboardAnchor(230f / 800f, 65f / 450f), reading.scoreAnchor)
     }
 
     @Test

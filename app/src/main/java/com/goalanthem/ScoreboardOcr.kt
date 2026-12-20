@@ -12,7 +12,11 @@ import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 class ScoreboardOcr {
     private val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
 
-    fun analyze(screenBitmap: Bitmap, callback: (ScoreboardReading) -> Unit) {
+    fun analyze(
+        screenBitmap: Bitmap,
+        expectedAnchor: ScoreboardAnchor? = null,
+        callback: (ScoreboardReading) -> Unit
+    ) {
         if (screenBitmap.width <= screenBitmap.height) {
             DebugInfo.update(null, "Yatay ekran algılanmadı", "-")
             callback(ScoreboardReading(null, null, "Landscape screen not detected"))
@@ -39,7 +43,7 @@ class ScoreboardOcr {
                     }
 
                 val reading = ScoreboardParser.parse(
-                    tokens, ocrBitmap.width, ocrBitmap.height, result.text
+                    tokens, ocrBitmap.width, ocrBitmap.height, result.text, expectedAnchor
                 )
                 val previewWidth = minOf(screenBitmap.width, DEBUG_PREVIEW_WIDTH)
                 val previewHeight = (screenBitmap.height *

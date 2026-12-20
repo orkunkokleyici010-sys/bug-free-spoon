@@ -1,3 +1,5 @@
+import java.util.Base64
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -9,7 +11,7 @@ plugins {
 val signingKeystore = layout.buildDirectory.file("signing/goalanthem.p12").get().asFile
 signingKeystore.parentFile.mkdirs()
 signingKeystore.writeBytes(
-    java.util.Base64.getMimeDecoder().decode(file("goalanthem-keystore.b64").readText().trim())
+    Base64.getMimeDecoder().decode(file("goalanthem-keystore.b64").readText().trim())
 )
 
 android {

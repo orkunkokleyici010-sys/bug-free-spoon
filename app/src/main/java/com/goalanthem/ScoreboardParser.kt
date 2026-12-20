@@ -146,8 +146,8 @@ object ScoreboardParser {
         return bestPair(hudNumbers, maxGap, maxDy, width, height, expectedAnchor) { left, right ->
             abs(left.cy - right.cy) * 3f +
                 abs(right.cx - left.cx) +
-                ((left.cx + right.cx) / 2f) * 0.015f +
-                ((left.cy + right.cy) / 2f) * 0.1f
+                ((left.token.cx + right.token.cx) / 2f) * 0.015f +
+                ((left.token.cy + right.token.cy) / 2f) * 0.1f
         }
     }
 
@@ -171,8 +171,8 @@ object ScoreboardParser {
                 val verticalGap = abs(left.token.cy - right.token.cy)
                 if (gap <= 0f || gap > maxGap || verticalGap > maxDy) continue
                 if (expectedAnchor != null) {
-                    val centerX = ((left.cx + right.cx) / 2f) / width
-                    val centerY = ((left.cy + right.cy) / 2f) / height
+                    val centerX = ((left.token.cx + right.token.cx) / 2f) / width
+                    val centerY = ((left.token.cy + right.token.cy) / 2f) / height
                     if (!expectedAnchor.contains(centerX, centerY)) continue
                 }
                 val value = rank(left.token, right.token) ?: continue
